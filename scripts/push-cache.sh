@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Build the overlay's PHP for every branch and upload what cache.nixos.org does
+# not have to the binary cache, signed. Run it after changing default.nix and
+# BEFORE pushing that change: app deploys only download PHP that is already
+# in the cache, anything else they compile.
+#
+#   scripts/push-cache.sh                 # php83 php84
+#   BRANCHES="php83 php84 php85" scripts/push-cache.sh
+#   scripts/push-cache.sh --check         # only verify the cache has everything
+#
+# Needs the signing key and a netrc with the upload login (the
+# NIX_CACHE_UPLOAD_PASSWORD of the Coolify app):
+#   ~/.config/nix-cache-veganhacktivists/secret-key
+#   ~/.config/nix-cache-veganhacktivists/netrc
+#     machine nix-cache.veganhacktivists.org login upload password <password>
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cfg=${NIX_CACHE_CONFIG_DIR:-$HOME/.config/nix-cache-veganhacktivists}
+KEY=${NIX_CACHE_SECRET_KEY:-$cfg/secret-key}
+NETRC=${NIX_CACHE_NETRC:-$cfg/netrc}
+CACHE=${NIX_CACHE_URL:-https://nix-cache.veganhacktivists.org}
+BRANCHES=${BRANCHES:-php83 php84}
+# A second nixpkgs to evaluate against: the drv paths must not depend on the
+# app's nixpkgsArchive, or no app would hit the cache. Default: 3movies' pin.
+CHECK_REV=${CHECK_REV:-02c087f3fe673c9e317f206a627cb6b910336dbe}
+check_only=false
+[ "${1:-}" = "--check" ] && check_only=true
+
+pin=$(sed -nE 's/^ *rev = "([0-9a-f]{40})";.*/\1/p' "$repo/default.nix" | head -1)
+[ -n "$pin" ] || { echo "push-cache: no pin rev found in default.nix" >&2; exit 1; }
+
+branches_nix="[ $(printf '"%s" ' $BRANCHES)]"
+drvs() {
+  nix-instantiate --quiet "$repo/scripts/cache-targets.nix" \
+    --arg nixpkgs "builtins.fetchTarball \"https://github.com/NixOS/nixpkgs/archive/$1.tar.gz\"" \
+    --arg branches "$branches_nix" 2>/dev/null | sort
+}
+
+echo "push-cache: evaluating $BRANCHES on the pin ($pin) and on $CHECK_REV"
+a=$(drvs "$pin")
+b=$(drvs "$CHECK_REV")
+if [ "$a" != "$b" ]; then
+  echo "push-cache: drv paths differ between nixpkgs revisions; the overlay leaks the app's nixpkgs into PHP:" >&2
+  diff <(echo "$a") <(echo "$b") >&2 || true
+  exit 1
+fi
+
+if ! $check_only; then
+  echo "push-cache: building (this compiles PHP and runs its tests when the version is new)"
+  # shellcheck disable=SC2086
+  nice -n 19 nix-build --no-out-link --cores 4 --max-jobs 2 $a >/dev/null
+fi
+
+outs=$(nix-store -q --outputs $a)
+closure=$(nix-store -q --requisites $outs | sort -u)
+
+# Only what cache.nixos.org lacks: our PHP builds and whatever depends on them.
+missing=()
+for p in $closure; do
+  nix path-info --store https://cache.nixos.org "$p" >/dev/null 2>&1 || missing+=("$p")
+done
+echo "push-cache: ${#missing[@]} of $(echo "$closure" | wc -l) paths are not on cache.nixos.org"
+
+if ! $check_only && [ ${#missing[@]} -gt 0 ]; then
+  [ -r "$KEY" ] || { echo "push-cache: signing key $KEY not readable" >&2; exit 1; }
+  [ -r "$NETRC" ] || { echo "push-cache: netrc $NETRC not readable" >&2; exit 1; }
+  nix copy --no-recursive --option netrc-file "$NETRC" \
+    --to "$CACHE?secret-key=$KEY&compression=zstd" "${missing[@]}"
+fi
+
+# Verify over the public URL, the way a Coolify build sees it.
+pub=$(nix key convert-secret-to-public <"$KEY" 2>/dev/null || true)
+bad=0
+for p in "${missing[@]}"; do
+  if ! nix path-info --store "$CACHE" ${pub:+--option trusted-public-keys "$pub"} "$p" >/dev/null 2>&1; then
+    echo "push-cache: MISSING on $CACHE: $p" >&2
+    bad=1
+  fi
+done
+[ $bad -eq 0 ] && echo "push-cache: all ${#missing[@]} paths are on $CACHE"
+exit $bad

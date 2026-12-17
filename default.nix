@@ -1,38 +1,65 @@
-# PHP security-bump overlay, used by Nixpacks/Coolify via `nixOverlays`.
+# PHP overlay for Nixpacks/Coolify apps, loaded through `nixOverlays`.
 #
-# For each branch: put the new version and the SHA-256 that php.net
-# publishes for the .tar.bz2 on https://www.php.net/downloads (hex is fine,
-# fetchurl accepts it as-is). No fake-hash round trip needed.
+# PHP comes from ONE pinned nixpkgs revision (`pin` below), not from the app's
+# own `nixpkgsArchive`. Every app therefore resolves to the same PHP
+# derivations, whatever nixpkgs it pins itself. Those derivations are built
+# once and served from https://nix-cache.veganhacktivists.org (cache-server/),
+# and the Nixpacks build image in build-image/ points Nix at that cache, so a
+# Coolify deploy downloads PHP instead of compiling it. nginx, Node.js and the
+# rest still come from the app's own nixpkgs.
+#
+# To ship a PHP security release before nixpkgs has it: put the new version
+# and the SHA-256 that php.net publishes for the .tar.bz2
+# (https://www.php.net/releases/?json&version=8.4) into `targets`, then run
+# scripts/push-cache.sh. It builds every branch and uploads it to the cache.
+# Push this repo only after that, or app deploys compile PHP themselves.
+#
+# Once nixpkgs has the fixed versions: move `pin` to a nixos-26.11 revision that
+# carries them (cache.nixos.org then has PHP already) and empty `targets`.
 final: prev:
 
 let
-  inherit (final) lib;
-
-  targets = {
-    php85 = {
-      version = "8.5.13";
-      sha256 = "47d50c36016784a4a71f019cd7bfa29c31e4be0de22d3fa06095b280a6299e2f";
-    };
-    php84 = {
-      version = "8.4.28";
-      sha256 = "b23aa1be5b74629ad624fd01365c0e4df6d8878473983f337349433ef349c1f7";
-    };
-    php83 = {
-      version = "8.3.37";
-      sha256 = "7837b43cd4e18db5deac21ee6f00866e4779a705f2e54faea83c8a6cf56fd1d8";
-    };
+  pin = {
+    # nixos-26.11, 2026-12-15. PHP 8.3.37, 8.4.28, 8.5.13, 8.6.0.
+    rev = "1a164748c5d5451df848db85587cb879247d700a";
+    # nix-prefetch-url --unpack https://github.com/NixOS/nixpkgs/archive/<rev>.tar.gz
+    sha256 = "1h3shra99b1ncy6byn5sfz7i3rp6qm346rymrf7g7z3iv1g0vds8";
   };
+
+  # Fixed config and no overlays: the PHP derivations must not depend on
+  # anything the app sets, or every app would miss the cache.
+  pinned = import (builtins.fetchTarball {
+    url = "https://github.com/NixOS/nixpkgs/archive/${pin.rev}.tar.gz";
+    inherit (pin) sha256;
+  }) {
+    localSystem = prev.stdenv.buildPlatform.system;
+    config = { };
+    overlays = [ ];
+  };
+
+  inherit (pinned) lib;
+
+  # Branches taken from the pin. phpXXPackages and phpXXExtensions follow
+  # automatically, because nixpkgs defines them through phpXX.
+  branches = [
+    "php83"
+    "php84"
+    "php85"
+    "php86"
+  ];
+
+  # Security bumps ahead of the pin, e.g.
+  #   php84 = { version = "8.4.28"; sha256 = "<hex sha256 of the .tar.bz2>"; };
+  targets = { };
 
   bump =
     name:
     { version, sha256 }:
     let
-      orig =
-        prev.${name}
-          or (throw "php overlay: ${name} does not exist in this nixpkgs revision; cannot bump to ${version}");
+      orig = pinned.${name};
     in
-    # Never downgrade: once nixpkgs has caught up (or passed) this version,
-    # the overlay becomes a no-op and prints a reminder to remove it.
+    # Never downgrade: once the pin has caught up (or passed) this version, the
+    # target is a no-op and the pinned PHP from cache.nixos.org is used as is.
     if lib.versionOlder orig.version version then
       (orig.override {
         # Applies to the extension set built for this PHP. Kept through the
@@ -44,8 +71,8 @@ let
             # inside the Coolify build container but pass on a normal host.
             # Drop just these files and keep the rest of each extension's suite.
             dropTests =
-              name: files:
-              pprev.extensions.${name}.overrideAttrs (old: {
+              ext: files:
+              pprev.extensions.${ext}.overrideAttrs (old: {
                 preCheck =
                   (old.preCheck or "")
                   + ''
@@ -69,13 +96,24 @@ let
       }).overrideAttrs
         (old: {
           inherit version;
-          src = final.fetchurl {
+          src = pinned.fetchurl {
             url = "https://www.php.net/distributions/php-${version}.tar.bz2";
             inherit sha256;
           };
         })
     else
-      lib.warn "php overlay: nixpkgs ${name} is already ${orig.version} (>= ${version}); remove this override" orig;
+      lib.warn "php overlay: pinned nixpkgs ${name} is already ${orig.version} (>= ${version}); drop this target" orig;
+
+  php =
+    name:
+    if !(pinned ? ${name}) then
+      throw "php overlay: ${name} does not exist in the pinned nixpkgs ${pin.rev}"
+    else if targets ? ${name} then
+      bump name targets.${name}
+    else
+      pinned.${name};
 in
-# Fails evaluation (and therefore the build) if a listed branch is missing.
-builtins.mapAttrs bump targets
+# A target for a branch that is not listed would silently do nothing.
+assert lib.assertMsg (lib.all (t: lib.elem t branches) (lib.attrNames targets))
+  "php overlay: every target must be one of ${toString branches}";
+lib.genAttrs branches php
