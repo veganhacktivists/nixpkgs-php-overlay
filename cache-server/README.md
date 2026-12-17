@@ -26,8 +26,10 @@ it off servers and out of CI.
    `/srv/nix-cache`. Without it every redeploy empties the cache and the next
    app deploys compile PHP again.
 6. Health check path: `/nix-cache-info`.
-7. Advanced -> Watch Paths: `cache-server/**`, so overlay bumps do not
-   redeploy the cache.
+7. Watch Paths `cache-server/**`, if your Coolify version shows the field
+   (not under Advanced in 4.7). A Public Repository app only redeploys on push
+   when a GitHub webhook is added by hand, so without one this can be skipped:
+   overlay bumps never redeploy the cache.
 
 Behind Cloudflare: uploads are single requests per NAR (tens of MB for PHP),
 under the 100 MB request limit of the free plan. Keep
