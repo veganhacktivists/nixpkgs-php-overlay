@@ -50,7 +50,25 @@ let
 
   # Security bumps ahead of the pin, e.g.
   #   php84 = { version = "8.4.28"; sha256 = "<hex sha256 of the .tar.bz2>"; };
-  targets = { };
+  # 2026-12-17 security release.
+  targets = {
+    php83 = {
+      version = "8.3.38";
+      sha256 = "c0853c44dcd8e92ac47cba9083bd8543dee757256d35ffd90781f00bf42835c7";
+    };
+    php84 = {
+      version = "8.4.29";
+      sha256 = "789510506f9157b67c848c9f1674d72fcfcb34aede80e18660d33669e4daf9f7";
+    };
+    php85 = {
+      version = "8.5.14";
+      sha256 = "594630390311b5a5414c10976290c1c7ccc89dfd6527ea8ca9287b6643093c55";
+    };
+    php86 = {
+      version = "8.6.1";
+      sha256 = "852d0ef985a1aec95c89c68be9c1a09f7c0d1f87f1305984c0441d3a098b2808";
+    };
+  };
 
   bump =
     name:
