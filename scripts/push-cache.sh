@@ -65,7 +65,10 @@ echo "push-cache: ${#missing[@]} of $(echo "$closure" | wc -l) paths are not on 
 if ! $check_only && [ ${#missing[@]} -gt 0 ]; then
   [ -r "$KEY" ] || { echo "push-cache: signing key $KEY not readable" >&2; exit 1; }
   [ -r "$NETRC" ] || { echo "push-cache: netrc $NETRC not readable" >&2; exit 1; }
-  nix copy --no-recursive --option netrc-file "$NETRC" \
+  # With their whole closure: a binary cache refuses a path whose references it
+  # does not hold itself, even when cache.nixos.org has them. Paths already in
+  # the cache are skipped, so later bumps on the same pin upload only PHP.
+  nix copy --option netrc-file "$NETRC" \
     --to "$CACHE?secret-key=$KEY&compression=zstd" "${missing[@]}"
 fi
 
