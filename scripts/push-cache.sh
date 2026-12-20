@@ -7,6 +7,7 @@
 #
 #   scripts/push-cache.sh                 # php83 php84
 #   BRANCHES="php83 php84 php85" scripts/push-cache.sh
+#   BRANCHES= scripts/push-cache.sh       # Node.js only (no PHP to build)
 #   scripts/push-cache.sh --check         # only verify the cache has everything
 #
 # Needs the signing key and a netrc with the upload login (the
@@ -21,7 +22,7 @@ cfg=${NIX_CACHE_CONFIG_DIR:-$HOME/.config/nix-cache-veganhacktivists}
 KEY=${NIX_CACHE_SECRET_KEY:-$cfg/secret-key}
 NETRC=${NIX_CACHE_NETRC:-$cfg/netrc}
 CACHE=${NIX_CACHE_URL:-https://nix-cache.veganhacktivists.org}
-BRANCHES=${BRANCHES:-php83 php84}
+BRANCHES=${BRANCHES-php83 php84}
 # A second nixpkgs to evaluate against: the drv paths must not depend on the
 # app's nixpkgsArchive, or no app would hit the cache. Default: 3movies' pin.
 CHECK_REV=${CHECK_REV:-02c087f3fe673c9e317f206a627cb6b910336dbe}
@@ -31,14 +32,16 @@ check_only=false
 pin=$(sed -nE 's/^ *rev = "([0-9a-f]{40})";.*/\1/p' "$repo/default.nix" | head -1)
 [ -n "$pin" ] || { echo "push-cache: no pin rev found in default.nix" >&2; exit 1; }
 
-branches_nix="[ $(printf '"%s" ' $BRANCHES)]"
+branches_nix="[ "
+for b in $BRANCHES; do branches_nix+="\"$b\" "; done
+branches_nix+="]"
 drvs() {
   nix-instantiate --quiet "$repo/scripts/cache-targets.nix" \
     --arg nixpkgs "builtins.fetchTarball \"https://github.com/NixOS/nixpkgs/archive/$1.tar.gz\"" \
     --arg branches "$branches_nix" 2>/dev/null | sort
 }
 
-echo "push-cache: evaluating $BRANCHES on the pin ($pin) and on $CHECK_REV"
+echo "push-cache: evaluating ${BRANCHES:-Node.js only} on the pin ($pin) and on $CHECK_REV"
 a=$(drvs "$pin")
 b=$(drvs "$CHECK_REV")
 if [ "$a" != "$b" ]; then
@@ -73,12 +76,18 @@ if ! $check_only && [ ${#missing[@]} -gt 0 ]; then
     --to "$CACHE?secret-key=$KEY&compression=zstd" "${missing[@]}"
 fi
 
-# Verify over the public URL, the way a Coolify build sees it.
-pub=$(nix key convert-secret-to-public <"$KEY" 2>/dev/null || true)
+# Verify over the public URL, the way a Coolify build sees it: trusting every
+# key the build image trusts (build-image/Dockerfile NIX_CACHE_KEY), so paths
+# signed on another machine count as present.
+pub=$(sed -nE 's/^ARG NIX_CACHE_KEY="?([^"]*)"?$/\1/p' "$repo/build-image/Dockerfile")
+[ -n "$pub" ] || pub=$(nix key convert-secret-to-public <"$KEY" 2>/dev/null || true)
 bad=0
 for p in "${missing[@]}"; do
-  if ! nix path-info --store "$CACHE" ${pub:+--option trusted-public-keys "$pub"} "$p" >/dev/null 2>&1; then
-    echo "push-cache: MISSING on $CACHE: $p" >&2
+  # path-info alone only proves the path exists; verify also checks that it
+  # carries a signature from one of the trusted keys.
+  if ! nix store verify --store "$CACHE" --no-contents --sigs-needed 1 \
+    ${pub:+--option trusted-public-keys "$pub"} "$p" >/dev/null 2>&1; then
+    echo "push-cache: MISSING or unsigned on $CACHE: $p" >&2
     bad=1
   fi
 done
