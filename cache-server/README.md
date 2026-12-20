@@ -5,11 +5,15 @@ files to anyone (GET/HEAD) and accepts uploads (PUT) with a login. Nothing can
 be deleted over HTTP.
 
 The upload login only protects the disk. Nix accepts a path from this cache
-only when it is signed by `nix-cache.veganhacktivists.org-1`, whose public key
-is in `../build-image/Dockerfile`. The secret half stays with whoever runs
-`scripts/push-cache.sh` (default `~/.config/nix-cache-veganhacktivists/`).
-Whoever holds it can make every Coolify PHP build run their binaries, so keep
-it off servers and out of CI.
+only when it is signed by a key listed in `NIX_CACHE_KEY` in
+`../build-image/Dockerfile`: `nix-cache.veganhacktivists.org-1` (workstation)
+or `nix-cache.veganhacktivists.org-laptop-1` (laptop). Each secret half stays
+on its machine (default `~/.config/nix-cache-veganhacktivists/secret-key`, used
+by `scripts/push-cache.sh`). Whoever holds one can make every Coolify PHP or
+Node.js build run their binaries, so keep them off servers and out of CI. Nix
+secret keys have no passphrase: if a machine is lost, remove its key from the
+Dockerfile, build and push the image under the next `-N` tag and point the
+apps' `buildImage` at it.
 
 ## Coolify setup
 
