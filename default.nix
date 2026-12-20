@@ -5,8 +5,9 @@
 # derivations, whatever nixpkgs it pins itself. Those derivations are built
 # once and served from https://nix-cache.veganhacktivists.org (cache-server/),
 # and the Nixpacks build image in build-image/ points Nix at that cache, so a
-# Coolify deploy downloads PHP instead of compiling it. nginx, Node.js and the
-# rest still come from the app's own nixpkgs.
+# Coolify deploy downloads PHP instead of compiling it. Node.js 22 and 24
+# (nodejs_XX, nodejs-slim_XX, corepack_XX) come from the same pin the same way;
+# nginx and the rest still come from the app's own nixpkgs.
 #
 # To ship a PHP security release before nixpkgs has it: put the new version
 # and the SHA-256 that php.net publishes for the .tar.bz2
@@ -130,8 +131,90 @@ let
       bump name targets.${name}
     else
       pinned.${name};
+
+  # Node.js works the same way: nodejs_XX (what Nixpacks installs), its
+  # nodejs-slim_XX build and corepack_XX come from the pin, so every app gets
+  # the same Node derivations and downloads them from a cache. Lines without a
+  # target are the pin's own build, served by cache.nixos.org.
+  nodeMajors = [
+    "22"
+    "24"
+  ];
+
+  # Security bumps ahead of the pin.
+  # 2026-12-09 security release; nixpkgs has 24.24.0 only in staging.
+  nodeTargets = {
+    "24" = {
+      version = "24.24.0";
+      sha256 = "8ee4652b61182ed3770d20d2d2e3ac9cdab571328ebd3f0289359ae2392fbbdd";
+      # Added to the pin's CI_SKIP_TESTS. test-blocklist (line 891) expects
+      # the bundled libuv 1.52.1, whose uv_ip6_addr truncates a zoned address
+      # to 39 chars. The pin links the shared libuv 1.53.0 (libuv#5135 sized
+      # that buffer to INET6_ADDRSTRLEN), so a 45-char mixed-notation address
+      # still matches the BlockList and the assertion sees true.
+      skipTests = [ "test-blocklist" ];
+    };
+  };
+
+  nodeDir = pinned.path + "/pkgs/development/web/nodejs";
+
+  # Re-evaluates the pin's own vXX.nix and swaps only the version and hash it
+  # passes to buildNodejs. nodejs.nix derives build flags (shared libraries,
+  # bundled corepack) from the version it is called with, so overrideAttrs on
+  # the finished package would keep the old version's flags. skipTests only
+  # appends to the test list, which is safe to change afterwards.
+  bumpNode =
+    major:
+    {
+      version,
+      sha256,
+      skipTests ? [ ],
+    }:
+    let
+      orig = pinned."nodejs-slim_${major}";
+      skip =
+        pkg:
+        if skipTests == [ ] then
+          pkg
+        else
+          pkg.overrideAttrs (old: {
+            checkFlags = map (
+              f: if lib.hasPrefix "CI_SKIP_TESTS=" f then f + "," + lib.concatStringsSep "," skipTests else f
+            ) old.checkFlags;
+          });
+    in
+    if lib.versionOlder orig.version version then
+      skip (
+        pinned.callPackage (nodeDir + "/v${major}.nix") {
+          callPackage =
+            fn: args:
+            let
+              built = pinned.callPackage fn args;
+            in
+            if baseNameOf (toString fn) == "nodejs.nix" then
+              buildArgs: built (buildArgs // { inherit version sha256; })
+            else
+              built;
+        }
+      )
+    else
+      lib.warn "php overlay: pinned nixpkgs nodejs-slim_${major} is already ${orig.version} (>= ${version}); drop this target" orig;
+
+  nodeAttrs =
+    major:
+    let
+      slim =
+        if nodeTargets ? ${major} then bumpNode major nodeTargets.${major} else pinned."nodejs-slim_${major}";
+    in
+    {
+      "nodejs-slim_${major}" = slim;
+      "nodejs_${major}" = pinned.callPackage (nodeDir + "/symlink.nix") { nodejs-slim = slim; };
+      "corepack_${major}" = pinned.callPackage (nodeDir + "/corepack.nix") { nodejs = slim; };
+    };
 in
 # A target for a branch that is not listed would silently do nothing.
 assert lib.assertMsg (lib.all (t: lib.elem t branches) (lib.attrNames targets))
   "php overlay: every target must be one of ${toString branches}";
-lib.genAttrs branches php
+assert lib.assertMsg (lib.all (t: lib.elem t nodeMajors) (lib.attrNames nodeTargets))
+  "php overlay: every node target must be one of ${toString nodeMajors}";
+lib.genAttrs branches php // lib.mergeAttrsList (map nodeAttrs nodeMajors)

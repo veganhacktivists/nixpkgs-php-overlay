@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the overlay's PHP for every branch and upload what cache.nixos.org does
+# Build the overlay's PHP for every branch, plus its Node.js (scripts/cache-targets.nix),
+# and upload what cache.nixos.org does
 # not have to the binary cache, signed. Run it after changing default.nix and
 # BEFORE pushing that change: app deploys only download PHP that is already
 # in the cache, anything else they compile.
@@ -47,7 +48,7 @@ if [ "$a" != "$b" ]; then
 fi
 
 if ! $check_only; then
-  echo "push-cache: building (this compiles PHP and runs its tests when the version is new)"
+  echo "push-cache: building (this compiles PHP or Node.js and runs their tests when a version is new)"
   # shellcheck disable=SC2086
   nice -n 19 nix-build --no-out-link --cores 4 --max-jobs 2 $a >/dev/null
 fi
